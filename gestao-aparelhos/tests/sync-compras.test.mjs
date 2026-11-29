@@ -26,3 +26,15 @@ test("admin lança compra na nuvem com nota em US$ e cotação fixa", async () =
   const g = await handler(req("GET", "/api/sync/compras", null, { "x-admin-key": "adm-teste" }));
   const lista = await g.json(); assert.equal(lista.compras[0].nome, "INV-778"); assert.equal(lista.compras[0].aparelhos, 6);
 });
+test("admin remove compra sem vínculos e recusa compra com venda", async () => {
+  const st = getStore({ name: "gestao-aparelhos" });
+  const cur = await st.get("state", { type: "json" });
+  const semVinculo = cur.dados.compras.find((c) => c.nome === "INV-778").id;
+  const comVenda = cur.dados.vendas[0].itens[0].compraId;
+  const r409 = await handler(req("POST", "/api/sync/compras", { removerIds: [comVenda] }, { "x-admin-key": "adm-teste" }));
+  assert.equal(r409.status, 409);
+  const r = await handler(req("POST", "/api/sync/compras", { removerIds: [semVinculo] }, { "x-admin-key": "adm-teste" }));
+  assert.equal(r.status, 200); assert.deepEqual((await r.json()).removidas, [semVinculo]);
+  const depois = await st.get("state", { type: "json" });
+  assert.ok(!depois.dados.compras.some((c) => c.id === semVinculo));
+});

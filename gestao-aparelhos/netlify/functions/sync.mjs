@@ -41,11 +41,19 @@ async function rotaCompras(req, st) {
     };
     if (nova.rows.some((r) => !r.modelo)) return json({ error: "Toda linha precisa de modelo." }, 400);
   }
-  const compras = Array.isArray(dados.compras) ? dados.compras.slice() : [];
+  let compras = Array.isArray(dados.compras) ? dados.compras.slice() : [];
+  // removerIds: apaga compras lançadas por engano (só compras sem vendas ou perdas ligadas)
+  const removerIds = Array.isArray(body && body.removerIds) ? body.removerIds.map(String) : [];
+  const removidas = [];
+  for (const id of removerIds) {
+    const temVinculo = (dados.vendas || []).some((v) => (v.itens || []).some((i) => i.compraId === id)) || (dados.perdas || []).some((p) => p.compraId === id);
+    if (temVinculo) return json({ error: "A compra " + id + " tem vendas ou perdas ligadas e não pode ser removida." }, 409);
+    if (compras.some((x) => x.id === id)) { compras = compras.filter((x) => x.id !== id); removidas.push(id); }
+  }
   if (nova) compras.unshift(nova);
   const updatedAt = Date.now();
   await st.setJSON("state", { updatedAt, dados: { ...dados, settings, compras, updatedAt }, salvoEm: new Date().toISOString(), origem: "admin-compras" });
-  return json({ ok: true, updatedAt, compra: nova ? { id: nova.id, nome: nova.nome, status: nova.status, aparelhos: nova.rows.reduce((a, r) => a + r.qty, 0) } : null, settings });
+  return json({ ok: true, updatedAt, removidas, compra: nova ? { id: nova.id, nome: nova.nome, status: nova.status, aparelhos: nova.rows.reduce((a, r) => a + r.qty, 0) } : null, settings });
 }
 
 // Backups na nuvem.
