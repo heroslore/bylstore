@@ -5,7 +5,48 @@
 import { json, store, senhaConfere, configurada, hashSenha } from "../lib/auth.mjs";
 import { storeBackups, listarBackups, criarBackup, obterBackup, restaurarBackup } from "../lib/backups.mjs";
 
-export const config = { path: ["/api/sync", "/api/sync/senha", "/api/sync/precos", "/api/sync/backups"] };
+export const config = { path: ["/api/sync", "/api/sync/senha", "/api/sync/precos", "/api/sync/backups", "/api/sync/compras"] };
+
+// Lançamento de compras pela chave de administração (notas enviadas ao assistente).
+// GET  /api/sync/compras  -> resumo das compras e parâmetros atuais
+// POST /api/sync/compras  { compra: { nome, data, rows: [{ modelo, preco, qty, notaUSD?, notaPct?, venda?, custoBRL? }], status?, custoEntrega?, settings? }, settingsGlobais?: { cotacao?, ... } }
+const SNAP = ["taxaFixa", "notaPct", "frete1", "frete2", "cotacao"];
+async function rotaCompras(req, st) {
+  const admin = Netlify.env.get("ADMIN_KEY");
+  const chave = req.headers.get("x-admin-key") || "";
+  const porSenha = await senhaConfere(st, req.headers.get("x-sync-key") || "");
+  if (!porSenha && !(admin && chave && chave === admin)) return json({ error: "Não autorizado." }, 401);
+  const rec = await st.get("state", { type: "json" });
+  const dados = (rec && rec.dados) || { settings: {}, precos: [], compras: [], vendas: [], clientes: [] };
+  const num = (v, d = 0) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
+  if (req.method === "GET") return json({ updatedAt: rec ? rec.updatedAt : 0, settings: dados.settings || {}, compras: (dados.compras || []).map((c) => ({ id: c.id, nome: c.nome, data: c.data, status: c.status || "recebida", aparelhos: (c.rows || []).reduce((a, r) => a + Math.max(1, Math.round(num(r.qty, 1))), 0), cotacao: c.settings && c.settings.cotacao, custoEntrega: c.custoEntrega || 0 })) });
+  if (req.method !== "POST") return json({ error: "Método não permitido." }, 405);
+  let body; try { body = await req.json(); } catch (e) { return json({ error: "JSON inválido." }, 400); }
+  const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+  const settings = { ...(dados.settings || {}) };
+  if (body && body.settingsGlobais && typeof body.settingsGlobais === "object") for (const k of SNAP) if (body.settingsGlobais[k] !== undefined) settings[k] = num(body.settingsGlobais[k], settings[k]);
+  const c = body && body.compra;
+  let nova = null;
+  if (c && typeof c === "object") {
+    const rows = Array.isArray(c.rows) ? c.rows : [];
+    if (!String(c.nome || "").trim() || !rows.length) return json({ error: "Compra precisa de nome e pelo menos uma linha." }, 400);
+    const snap = {}; for (const k of SNAP) snap[k] = num(c.settings && c.settings[k] !== undefined ? c.settings[k] : settings[k], 0);
+    nova = {
+      id: uid(), nome: String(c.nome).trim(), data: /^\d{4}-\d{2}-\d{2}$/.test(String(c.data || "")) ? c.data : new Date().toISOString().slice(0, 10),
+      settings: snap, criadoEm: Date.now(), origem: "admin-compras",
+      status: c.status === "recebida" ? "recebida" : "transito", recebidaEm: c.status === "recebida" ? new Date().toISOString().slice(0, 10) : null,
+      custoEntrega: num(c.custoEntrega, 0) > 0 ? num(c.custoEntrega, 0) : 0,
+      rows: rows.map((r) => ({ id: uid(), modelo: String(r.modelo || "").trim(), preco: num(r.preco, 0), notaPct: r.notaPct === undefined || r.notaPct === null || r.notaPct === "" ? null : num(r.notaPct, 0), qty: Math.max(1, Math.round(num(r.qty, 1))),
+        ...(num(r.notaUSD, 0) > 0 ? { notaUSD: num(r.notaUSD, 0) } : {}), ...(num(r.venda, 0) > 0 ? { venda: num(r.venda, 0) } : {}), ...(num(r.custoBRL, 0) > 0 ? { custoBRL: num(r.custoBRL, 0) } : {}) })),
+    };
+    if (nova.rows.some((r) => !r.modelo)) return json({ error: "Toda linha precisa de modelo." }, 400);
+  }
+  const compras = Array.isArray(dados.compras) ? dados.compras.slice() : [];
+  if (nova) compras.unshift(nova);
+  const updatedAt = Date.now();
+  await st.setJSON("state", { updatedAt, dados: { ...dados, settings, compras, updatedAt }, salvoEm: new Date().toISOString(), origem: "admin-compras" });
+  return json({ ok: true, updatedAt, compra: nova ? { id: nova.id, nome: nova.nome, status: nova.status, aparelhos: nova.rows.reduce((a, r) => a + r.qty, 0) } : null, settings });
+}
 
 // Backups na nuvem.
 // GET  /api/sync/backups            -> lista (senha do app ou ADMIN_KEY)
@@ -68,6 +109,7 @@ export default async (req) => {
   if (!(await configurada(st))) return json({ error: "Sincronização não configurada no servidor." }, 503);
   if (url.pathname.endsWith("/precos")) return rotaPrecos(req, st);
   if (url.pathname.endsWith("/backups")) return rotaBackups(req, st, url);
+  if (url.pathname.endsWith("/compras")) return rotaCompras(req, st);
 
   if (url.pathname.endsWith("/senha")) {
     if (req.method !== "POST") return json({ error: "Método não permitido." }, 405);
