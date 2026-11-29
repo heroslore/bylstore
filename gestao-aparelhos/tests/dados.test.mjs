@@ -10,6 +10,14 @@ test("cálculo de custo bate com o app (nota 70%, dólar 5,40 e nota 90%, dólar
   assert.equal(D.round2(d.custoBRL), 1469.02);
   assert.equal(D.round2(d.frete1), 15.73); assert.equal(D.round2(d.frete2), 16.78);
 });
+test("nota em US$ fixa na linha tem prioridade sobre a %", () => {
+  const s = { taxaFixa: 17, notaPct: 70, frete1: 7.5, frete2: 8, cotacao: 5.4 };
+  const k = D.calcRow({ preco: 200, notaPct: 90, notaUSD: 150, qty: 1 }, s);
+  assert.equal(k.valorNota, 150); assert.equal(D.round2(k.notaPct), 75);
+  assert.equal(D.round2(k.custoUSD), D.round2(200 + 17 + 150 * 0.155));
+  const k2 = D.calcRow({ preco: 200, notaPct: 90, notaUSD: null, qty: 1 }, s);
+  assert.equal(k2.valorNota, 180);
+});
 test("entrega SP→Bahia é rateada por aparelho e entra no custo", () => {
   const s = estadoExemplo();
   const c2 = s.compras.find((c) => c.id === "c2");

@@ -859,7 +859,7 @@
                 <th class="num">Lance (un.)</th>
                 <th class="num">Qtd</th>
                 <th class="num">% nota</th>
-                <th class="num">Nota (un.)</th>
+                <th class="num" title="Valor declarado na nota, por aparelho. Digite em US$ ou use a % ao lado.">Nota (un.) US$</th>
                 <th class="num">Frete MIA→PY</th>
                 <th class="num">Frete PY→SP</th>
                 <th class="num">Custo un. US$</th>
@@ -1585,8 +1585,9 @@
         lPreco: 0, lNota: 0, lF1: 0, lF2: 0, lTaxa: 0, lEntrega: ex * qty, lUSD: custoUSD * qty, lBRL: custoBRL * qty };
     }
     const preco = numOr(row.preco, 0);
-    const notaPct = isBlank(row.notaPct) ? numOr(s.notaPct, 0) : numOr(row.notaPct, 0);
-    const valorNota = preco * notaPct / 100;
+    const notaFixa = numOr(row.notaUSD, 0) > 0 ? numOr(row.notaUSD, 0) : null;
+    const notaPct = notaFixa !== null ? (preco > 0 ? notaFixa / preco * 100 : 0) : (isBlank(row.notaPct) ? numOr(s.notaPct, 0) : numOr(row.notaPct, 0));
+    const valorNota = notaFixa !== null ? notaFixa : preco * notaPct / 100;
     const frete1 = valorNota * numOr(s.frete1, 0) / 100;
     const frete2 = valorNota * numOr(s.frete2, 0) / 100;
     const taxa = numOr(s.taxaFixa, 0);
@@ -1731,8 +1732,8 @@
         <td><div class="cell-stack">${modeloSelect(row.modelo, idx)}<input type="text" autocomplete="off" data-idx="${idx}" data-field="modelo" value="${esc(row.modelo)}" placeholder="digite o modelo" ${modeloNaLista(row.modelo) || !row.modelo ? "hidden" : ""}></div></td>
         <td class="num">${c.direto ? `<span class="muted" title="Entrada direta: custo informado em R$">direto</span>` : `<input type="number" step="0.01" min="0" data-idx="${idx}" data-field="preco" value="${row.preco ?? ""}" placeholder="0">`}</td>
         <td class="num"><input type="number" step="1" min="1" data-idx="${idx}" data-field="qty" value="${row.qty ?? 1}"></td>
-        <td class="num"><input type="number" step="1" min="0" max="100" data-idx="${idx}" data-field="notaPct" value="${row.notaPct ?? ""}" placeholder="${esc(s.notaPct)}"></td>
-        <td class="num computed">${fmtUSD(c.valorNota)}</td>
+        <td class="num"><input type="number" step="1" min="0" max="100" data-idx="${idx}" data-field="notaPct" value="${numOr(row.notaUSD, 0) > 0 ? "" : (row.notaPct ?? "")}" placeholder="${numOr(row.notaUSD, 0) > 0 ? Math.round(c.notaPct) : esc(s.notaPct)}" title="${numOr(row.notaUSD, 0) > 0 ? "Calculada pela nota em US$ digitada ao lado. Digite uma % para voltar a usar porcentagem." : "% do lance"}"></td>
+        <td class="num"><input type="number" step="0.01" min="0" data-idx="${idx}" data-field="notaUSD" value="${numOr(row.notaUSD, 0) > 0 ? row.notaUSD : ""}" placeholder="${c.valorNota.toFixed(2)}" title="Valor da nota por aparelho em US$. Em branco, usa a %."></td>
         <td class="num computed">${fmtUSD(c.frete1)}</td>
         <td class="num computed">${fmtUSD(c.frete2)}</td>
         <td class="num computed strong">${fmtUSD(c.custoUSD)}</td>
@@ -1765,21 +1766,30 @@
     if (!row) return;
     if (field === "preco") row.preco = val === "" ? 0 : Number(val);
     else if (field === "qty") row.qty = val === "" ? 1 : Number(val);
-    else if (field === "notaPct") row.notaPct = val === "" ? null : Number(val);
+    else if (field === "notaPct") { row.notaPct = val === "" ? null : Number(val); if (val !== "" && numOr(row.notaUSD, 0) > 0) { row.notaUSD = null; const nu = $("rows").children[idx].querySelector('input[data-field="notaUSD"]'); if (nu) nu.value = ""; } }
+    else if (field === "notaUSD") row.notaUSD = val === "" ? null : Number(val);
     else if (field === "venda") row.venda = val === "" ? null : Number(val);
     else row.modelo = val;
     save();
     if (field === "qty" && draftEntregaUnit() > 0) { renderRows(); return; }
     if (field === "modelo") { const vi = $("rows").children[idx].querySelector('input[data-field="venda"]'); if (vi) { const v = precoTabela(row.modelo); vi.placeholder = v !== null ? Math.round(v) : "lista"; vi.title = vendaListaTitle(row.modelo); } }
     const c = calcRow(row, state.settings, draftEntregaUnit());
-    const cells = $("rows").children[idx].querySelectorAll("td.computed");
-    cells[0].textContent = fmtUSD(c.valorNota);
-    cells[1].textContent = fmtUSD(c.frete1);
-    cells[2].textContent = fmtUSD(c.frete2);
-    cells[3].textContent = fmtUSD(c.custoUSD);
-    cells[4].textContent = fmtBRL(c.custoBRL);
-    cells[5].textContent = margemRowCell(row, c.custoBRL);
-    cells[5].className = "num computed " + margemRowClass(row, c.custoBRL);
+    const tr = $("rows").children[idx];
+    const np = tr.querySelector('input[data-field="notaPct"]'), nu = tr.querySelector('input[data-field="notaUSD"]');
+    if (np && nu) {
+      const fixa = numOr(row.notaUSD, 0) > 0;
+      np.placeholder = fixa ? String(Math.round(c.notaPct)) : String(state.settings.notaPct);
+      if (fixa && field !== "notaPct") np.value = "";
+      nu.placeholder = c.valorNota.toFixed(2);
+      if (!fixa && field !== "notaUSD") nu.value = "";
+    }
+    const cells = tr.querySelectorAll("td.computed");
+    cells[0].textContent = fmtUSD(c.frete1);
+    cells[1].textContent = fmtUSD(c.frete2);
+    cells[2].textContent = fmtUSD(c.custoUSD);
+    cells[3].textContent = fmtBRL(c.custoBRL);
+    cells[4].textContent = margemRowCell(row, c.custoBRL);
+    cells[4].className = "num computed " + margemRowClass(row, c.custoBRL);
     renderDraftTotals();
   }
   function vendaListaTitle(modelo) { const v = precoTabela(modelo); return v !== null ? "Lista: " + fmtBRL(v) + ". Deixe em branco para usar a lista." : "Modelo sem preço na lista. Informe o valor de venda ou cadastre o modelo em Cadastros."; }
@@ -1840,7 +1850,7 @@
     if (!rows.length) { toast("Preencha pelo menos um aparelho com modelo e lance."); return; }
     const nome = (d.nome || "").trim() || ("Compra " + fmtDate(d.data));
     const snap = pickSnap(state.settings);
-    const clean = rows.map((r) => ({ id: r.id || uid(), modelo: r.modelo.trim(), preco: numOr(r.preco, 0), notaPct: isBlank(r.notaPct) ? null : numOr(r.notaPct, 0), qty: Math.max(1, Math.round(numOr(r.qty, 1))), ...(numOr(r.custoBRL, 0) > 0 ? { custoBRL: numOr(r.custoBRL, 0) } : {}), ...(numOr(r.venda, 0) > 0 ? { venda: numOr(r.venda, 0) } : {}) }));
+    const clean = rows.map((r) => ({ id: r.id || uid(), modelo: r.modelo.trim(), preco: numOr(r.preco, 0), notaPct: isBlank(r.notaPct) ? null : numOr(r.notaPct, 0), ...(numOr(r.notaUSD, 0) > 0 ? { notaUSD: numOr(r.notaUSD, 0) } : {}), qty: Math.max(1, Math.round(numOr(r.qty, 1))), ...(numOr(r.custoBRL, 0) > 0 ? { custoBRL: numOr(r.custoBRL, 0) } : {}), ...(numOr(r.venda, 0) > 0 ? { venda: numOr(r.venda, 0) } : {}) }));
     if (d.editingId) {
       const c = state.compras.find((x) => x.id === d.editingId);
       if (!c) { toast("Compra não encontrada."); state.draft = newDraft(); save(); renderAll(); return; }
@@ -2324,7 +2334,7 @@
               <thead><tr><th>Modelo</th><th class="num">Lance</th><th class="num">% nota</th><th class="num">Nota (un.)</th><th class="num">Frete total</th><th class="num">Custo un. US$</th><th class="num">Custo un. R$</th><th class="num">Qtd</th><th class="num">Vendidos</th><th class="num">Perdas</th><th class="num">Estoque</th></tr></thead>
               <tbody>
                 ${c.rows.map((r) => { const k = calcRow(r, c.settings, entregaUnit(c)); const s = items.find((x) => x.rowId === r.id) || { sold: 0, lost: 0, avail: k.qty };
-                  return `<tr><td>${esc(r.modelo)}</td><td class="num">${k.direto ? "<span class=\"muted\">direto</span>" : fmtUSD(k.preco)}</td><td class="num">${k.direto ? "—" : k.notaPct + "%"}</td><td class="num">${k.direto ? "—" : fmtUSD(k.valorNota)}</td><td class="num">${k.direto ? "—" : fmtUSD(k.frete1 + k.frete2)}</td><td class="num computed strong">${fmtUSD(k.custoUSD)}</td><td class="num computed amber">${fmtBRL(k.custoBRL)}</td><td class="num">${k.qty}</td><td class="num">${s.sold}</td><td class="num ${s.lost ? "neg" : ""}">${s.lost || 0}</td><td class="num ${s.avail ? "pos" : "muted"}">${emTransito(c) ? "<span class=\"muted\">trânsito</span>" : s.avail}</td></tr>`; }).join("")}
+                  return `<tr><td>${esc(r.modelo)}</td><td class="num">${k.direto ? "<span class=\"muted\">direto</span>" : fmtUSD(k.preco)}</td><td class="num">${k.direto ? "—" : fmtPct(k.notaPct)}</td><td class="num">${k.direto ? "—" : fmtUSD(k.valorNota)}</td><td class="num">${k.direto ? "—" : fmtUSD(k.frete1 + k.frete2)}</td><td class="num computed strong">${fmtUSD(k.custoUSD)}</td><td class="num computed amber">${fmtBRL(k.custoBRL)}</td><td class="num">${k.qty}</td><td class="num">${s.sold}</td><td class="num ${s.lost ? "neg" : ""}">${s.lost || 0}</td><td class="num ${s.avail ? "pos" : "muted"}">${emTransito(c) ? "<span class=\"muted\">trânsito</span>" : s.avail}</td></tr>`; }).join("")}
               </tbody>
             </table>
           </div>

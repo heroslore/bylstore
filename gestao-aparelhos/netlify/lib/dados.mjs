@@ -19,8 +19,9 @@ export function calcRow(row, s, entrega = 0) {
     return { preco: 0, notaPct: 0, valorNota: 0, frete1: 0, frete2: 0, taxa: 0, entrega: ex, custoUSD, custoBRL, qty, cotacao: cot, direto: true, lPreco: 0, lNota: 0, lF1: 0, lF2: 0, lTaxa: 0, lEntrega: ex * qty, lUSD: custoUSD * qty, lBRL: custoBRL * qty };
   }
   const preco = numOr(row.preco, 0);
-  const notaPct = isBlank(row.notaPct) ? numOr(s.notaPct, 0) : numOr(row.notaPct, 0);
-  const valorNota = preco * notaPct / 100;
+  const notaFixa = numOr(row.notaUSD, 0) > 0 ? numOr(row.notaUSD, 0) : null;
+  const notaPct = notaFixa !== null ? (preco > 0 ? notaFixa / preco * 100 : 0) : (isBlank(row.notaPct) ? numOr(s.notaPct, 0) : numOr(row.notaPct, 0));
+  const valorNota = notaFixa !== null ? notaFixa : preco * notaPct / 100;
   const frete1 = valorNota * numOr(s.frete1, 0) / 100;
   const frete2 = valorNota * numOr(s.frete2, 0) / 100;
   const taxa = numOr(s.taxaFixa, 0);
