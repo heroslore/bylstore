@@ -19,7 +19,7 @@ async function rotaCompras(req, st) {
   const rec = await st.get("state", { type: "json" });
   const dados = (rec && rec.dados) || { settings: {}, precos: [], compras: [], vendas: [], clientes: [] };
   const num = (v, d = 0) => { const n = Number(v); return Number.isFinite(n) ? n : d; };
-  if (req.method === "GET") return json({ updatedAt: rec ? rec.updatedAt : 0, settings: dados.settings || {}, compras: (dados.compras || []).map((c) => ({ id: c.id, nome: c.nome, data: c.data, status: c.status || "recebida", aparelhos: (c.rows || []).reduce((a, r) => a + Math.max(1, Math.round(num(r.qty, 1))), 0), cotacao: c.settings && c.settings.cotacao, custoEntrega: c.custoEntrega || 0 })) });
+  if (req.method === "GET") return json({ updatedAt: rec ? rec.updatedAt : 0, settings: dados.settings || {}, compras: (dados.compras || []).map((c) => ({ id: c.id, nome: c.nome, data: c.data, status: c.status || "recebida", aparelhos: (c.rows || []).reduce((a, r) => a + Math.max(1, Math.round(num(r.qty, 1))), 0), cotacao: c.settings && c.settings.cotacao, settings: c.settings || null, custoEntrega: c.custoEntrega || 0, rows: (c.rows || []).map((r) => ({ modelo: r.modelo, preco: r.preco, qty: r.qty, notaPct: r.notaPct, notaUSD: r.notaUSD, custoBRL: r.custoBRL, venda: r.venda })) })) });
   if (req.method !== "POST") return json({ error: "Método não permitido." }, 405);
   let body; try { body = await req.json(); } catch (e) { return json({ error: "JSON inválido." }, 400); }
   const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 7);

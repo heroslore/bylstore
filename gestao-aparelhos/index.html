@@ -3074,7 +3074,7 @@
     const r = periodoRange(aFiltro);
     const compras = state.compras.filter((c) => (!r || (c.data >= r[0] && c.data <= r[1])) && (aFiltro.transito || !emTransito(c)));
     // acumuladores (lance/nota só contam linhas de leilão; entrada direta não tem lance nem nota)
-    const A = { compras: compras.length, qty: 0, qtyLeilao: 0, lance: 0, nota: 0, f1: 0, f2: 0, taxa: 0, f1BRL: 0, f2BRL: 0, taxaBRL: 0, entrega: 0, brl: 0, direta: 0 };
+    const A = { compras: compras.length, qty: 0, qtyLeilao: 0, lance: 0, nota: 0, f1: 0, f2: 0, taxa: 0, f1BRL: 0, f2BRL: 0, taxaBRL: 0, entrega: 0, brl: 0, direta: 0, econ: 0, econBRL: 0 };
     const porModelo = {}; const porCompra = [];
     compras.forEach((c) => {
       const cot = numOr(c.settings.cotacao, 0); const eu = entregaUnit(c);
@@ -3085,6 +3085,9 @@
         if (k.direto) { A.direta += k.qty; } else {
           A.qtyLeilao += k.qty; pc.qtyLeilao += k.qty; A.lance += k.lPreco; A.nota += k.lNota; A.f1 += k.lF1; A.f2 += k.lF2; A.taxa += k.lTaxa;
           A.f1BRL += k.lF1 * cot; A.f2BRL += k.lF2 * cot; A.taxaBRL += k.lTaxa * cot;
+          // frete economizado: o que o frete custaria sobre o lance cheio menos o que custou sobre a nota declarada
+          const pctFrete = (numOr(c.settings.frete1, 0) + numOr(c.settings.frete2, 0)) / 100;
+          const econ = Math.max(0, k.lPreco - k.lNota) * pctFrete; A.econ += econ; A.econBRL += econ * cot;
           pc.lance += k.lPreco; pc.nota += k.lNota; pc.f1 += k.lF1; pc.f2 += k.lF2;
         }
         const key = chaveModelo(row.modelo) || row.modelo || "?";
@@ -3107,6 +3110,7 @@
       <div class="tile"><div class="label">Frete PY → SP</div><div class="value">${fmtUSD(A.f2)}</div><div class="sub">${fmtBRL(A.f2BRL)} · ${fmtOr(fmtUSD, med(A.f2, A.qtyLeilao))} por aparelho</div></div>
       <div class="tile"><div class="label">Entrega SP → Bahia</div><div class="value">${fmtBRL(A.entrega)}</div><div class="sub">${fmtOr(fmtBRL, med(A.entrega, A.qty))} por aparelho</div></div>
       <div class="tile"><div class="label">Taxa fixa</div><div class="value">${fmtUSD(A.taxa)}</div><div class="sub">${fmtBRL(A.taxaBRL)} · US$ ${A.qtyLeilao ? (A.taxa / A.qtyLeilao).toFixed(0) : "—"} por aparelho</div></div>
+      <div class="tile teal"><div class="label">Frete economizado</div><div class="value">${fmtUSD(A.econ)}</div><div class="sub">${fmtBRL(A.econBRL)} · declarando a nota abaixo do lance · ${fmtOr(fmtBRL, med(A.econBRL, A.qtyLeilao))} por aparelho</div></div>
       <div class="tile amber"><div class="label">Logística total</div><div class="value">${fmtBRL(logTotalBRL)}</div><div class="sub">${A.brl > 0 ? fmtPct(logTotalBRL / A.brl * 100) + " do custo final" : "—"} · ${fmtOr(fmtBRL, med(logTotalBRL, A.qty))} por aparelho</div></div>`;
     const modelos = Object.values(porModelo).sort((a, b) => b.qty - a.qty || a.modelo.localeCompare(b.modelo, "pt-BR"));
     $("anModelos").innerHTML = modelos.length ? `<table><thead><tr><th>Modelo</th><th class="num">Qtd</th><th class="num">Lance médio</th><th class="num">Nota média</th><th class="num">Custo médio R$</th><th class="num">Lista</th><th class="num">Margem</th></tr></thead><tbody>${modelos.map((m) => {
