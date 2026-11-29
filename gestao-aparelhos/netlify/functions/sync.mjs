@@ -3,8 +3,34 @@
 // PUT  /api/sync            -> body { baseUpdatedAt, updatedAt, dados }; 409 se a nuvem estiver mais nova que baseUpdatedAt
 // POST /api/sync/senha      -> body { atual, nova }; troca a senha de acesso
 import { json, store, senhaConfere, configurada, hashSenha } from "../lib/auth.mjs";
+import { storeBackups, listarBackups, criarBackup, obterBackup, restaurarBackup } from "../lib/backups.mjs";
 
-export const config = { path: ["/api/sync", "/api/sync/senha", "/api/sync/precos"] };
+export const config = { path: ["/api/sync", "/api/sync/senha", "/api/sync/precos", "/api/sync/backups"] };
+
+// Backups na nuvem.
+// GET  /api/sync/backups            -> lista (senha do app ou ADMIN_KEY)
+// GET  /api/sync/backups?chave=...  -> conteúdo completo de um backup (senha ou ADMIN_KEY)
+// POST /api/sync/backups { acao: "criar" }            -> backup manual agora (senha)
+// POST /api/sync/backups { acao: "restaurar", chave }  -> restaura na nuvem, guardando antes uma cópia de segurança (senha)
+async function rotaBackups(req, st, url) {
+  const admin = Netlify.env.get("ADMIN_KEY");
+  const chaveAdmin = req.headers.get("x-admin-key") || "";
+  const porSenha = await senhaConfere(st, req.headers.get("x-sync-key") || "");
+  const porAdmin = !!(admin && chaveAdmin && chaveAdmin === admin);
+  if (!porSenha && !porAdmin) return json({ error: "Não autorizado." }, 401);
+  const stB = storeBackups();
+  if (req.method === "GET") {
+    const chave = url.searchParams.get("chave");
+    if (chave) { const bk = await obterBackup(stB, chave); return bk ? json(bk) : json({ error: "Backup não encontrado." }, 404); }
+    return json({ backups: await listarBackups(stB) });
+  }
+  if (req.method !== "POST") return json({ error: "Método não permitido." }, 405);
+  if (!porSenha) return json({ error: "Criar ou restaurar exige a senha do app." }, 403);
+  let body; try { body = await req.json(); } catch (e) { return json({ error: "JSON inválido." }, 400); }
+  if (body && body.acao === "criar") { const r = await criarBackup(st, stB, { origem: "manual" }); return json(r, r.criado ? 200 : 409); }
+  if (body && body.acao === "restaurar") { const r = await restaurarBackup(st, stB, String(body.chave || "")); return json(r, r.ok ? 200 : 404); }
+  return json({ error: "Ação inválida." }, 400);
+}
 
 // Manutenção da lista de preços pela chave de administração (ADMIN_KEY), para atualizar a nuvem sem a senha do app.
 // GET  /api/sync/precos            -> lista atual
@@ -41,6 +67,7 @@ export default async (req) => {
   const st = store();
   if (!(await configurada(st))) return json({ error: "Sincronização não configurada no servidor." }, 503);
   if (url.pathname.endsWith("/precos")) return rotaPrecos(req, st);
+  if (url.pathname.endsWith("/backups")) return rotaBackups(req, st, url);
 
   if (url.pathname.endsWith("/senha")) {
     if (req.method !== "POST") return json({ error: "Método não permitido." }, 405);

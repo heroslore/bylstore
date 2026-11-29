@@ -1385,6 +1385,13 @@
           <input class="file-hidden" type="file" id="backupFile" accept=".json,application/json">
         </div>
         <div class="status-line" id="backupStatus"></div>
+        <h3 style="margin:18px 0 6px;font-size:0.95rem">Backups na nuvem</h3>
+        <p class="hint" style="margin-top:0">Todo dia às 09:00 o servidor guarda uma cópia dos dados, se algo mudou. Ficam os últimos 30 dias, um por mês por 12 meses e os 20 últimos feitos à mão. Restaurar volta a nuvem e todos os aparelhos para aquele ponto, guardando antes uma cópia de segurança do estado atual.</p>
+        <div class="actions" style="margin-top:8px">
+          <button class="btn" type="button" id="btnBackupNuvem">Salvar na nuvem agora</button>
+          <button class="btn ghost" type="button" id="btnBackupNuvemAtualizar">Atualizar lista</button>
+        </div>
+        <div id="backupsNuvem" class="status-line">Entre no app para ver os backups da nuvem.</div>
       </div>
 
       <div class="card">
@@ -3365,6 +3372,54 @@
   $("btnBackupRestaurar").addEventListener("click", () => $("backupFile").click());
   $("backupFile").addEventListener("change", (e) => { const f = e.target.files && e.target.files[0]; if (f) restaurarBackup(f); e.target.value = ""; });
   $("btnBannerBackup").addEventListener("click", () => { showTab("ajustes"); baixarBackup(); });
+  /* ---- backups na nuvem ---- */
+  const ORIGEM_BK = { auto: "automático", manual: "manual", seguranca: "segurança (antes de restaurar)" };
+  async function listarBackupsNuvem() {
+    const box = $("backupsNuvem");
+    if (!syncAvailable || !sync.key) { box.innerHTML = "Entre no app para ver os backups da nuvem."; return; }
+    box.innerHTML = "Carregando…";
+    try {
+      const res = await fetch("/api/sync/backups", { headers: { "x-sync-key": sync.key } });
+      const data = await res.json().catch(() => null);
+      if (!res.ok) throw new Error(data && data.error ? data.error : "Falha (" + res.status + ")");
+      const lista = (data.backups || []).slice(0, 15);
+      if (!lista.length) { box.innerHTML = "Nenhum backup na nuvem ainda. O primeiro automático sai amanhã às 09:00, ou clique em <b>Salvar na nuvem agora</b>."; return; }
+      const ultAuto = (data.backups || []).find((b) => b.origem === "auto");
+      box.innerHTML = `<div style="margin-bottom:8px">${ultAuto ? "Último automático: <b>" + new Date(ultAuto.criadoEm).toLocaleString("pt-BR") + "</b>." : "Ainda não houve backup automático."} ${data.backups.length} backup(s) guardado(s).</div>
+        <div class="table-wrap"><table><thead><tr><th>Quando</th><th>Tipo</th><th>Conteúdo</th><th></th></tr></thead><tbody>${lista.map((b) => `<tr><td>${new Date(b.criadoEm).toLocaleString("pt-BR")}</td><td>${ORIGEM_BK[b.origem] || b.origem}</td><td class="muted">${b.resumo.compras} compra(s), ${b.resumo.vendas} venda(s), ${b.resumo.clientes} cliente(s)</td><td style="white-space:nowrap"><button class="btn small" type="button" data-bkbaixar="${b.chave}">Baixar</button> <button class="btn small ghost danger" type="button" data-bkrestaurar="${b.chave}">Restaurar</button></td></tr>`).join("")}</tbody></table></div>`;
+      box.querySelectorAll("[data-bkbaixar]").forEach((btn) => btn.addEventListener("click", async () => {
+        try {
+          const r = await fetch("/api/sync/backups?chave=" + encodeURIComponent(btn.dataset.bkbaixar), { headers: { "x-sync-key": sync.key } });
+          const bk = await r.json(); if (!r.ok) throw new Error(bk.error || "Falha");
+          const blob = new Blob([JSON.stringify({ app: "gestao-aparelhos", versao: 1, exportadoEm: bk.criadoEm, dados: bk.dados }, null, 1)], { type: "application/json" });
+          const url = URL.createObjectURL(blob); const a = document.createElement("a"); a.href = url; a.download = "backup-aparelhos-" + bk.criadoEm.slice(0, 10) + ".json"; document.body.appendChild(a); a.click(); a.remove(); setTimeout(() => URL.revokeObjectURL(url), 2000);
+        } catch (e) { toast("Não deu: " + e.message); }
+      }));
+      box.querySelectorAll("[data-bkrestaurar]").forEach((btn) => btn.addEventListener("click", async () => {
+        const b = lista.find((x) => x.chave === btn.dataset.bkrestaurar); if (!b) return;
+        if (!confirm(`Restaurar o backup de ${new Date(b.criadoEm).toLocaleString("pt-BR")} (${b.resumo.compras} compra(s), ${b.resumo.vendas} venda(s))?\n\nA nuvem e todos os aparelhos voltam para esse ponto. O estado atual fica guardado como cópia de segurança.`)) return;
+        btn.disabled = true;
+        try {
+          const r = await fetch("/api/sync/backups", { method: "POST", headers: { "content-type": "application/json", "x-sync-key": sync.key }, body: JSON.stringify({ acao: "restaurar", chave: b.chave }) });
+          const d = await r.json(); if (!r.ok) throw new Error(d.error || "Falha");
+          sync.base = 0; await runSync(() => syncPull({ first: true }));
+          toast("Backup restaurado. Dados recarregados da nuvem."); listarBackupsNuvem();
+        } catch (e) { toast("Não deu: " + e.message); btn.disabled = false; }
+      }));
+    } catch (e) { box.innerHTML = "Não consegui listar: " + esc(e.message); }
+  }
+  $("btnBackupNuvemAtualizar").addEventListener("click", listarBackupsNuvem);
+  $("btnBackupNuvem").addEventListener("click", async () => {
+    if (!syncAvailable || !sync.key) { toast("Entre no app para salvar na nuvem."); return; }
+    const btn = $("btnBackupNuvem"); btn.disabled = true;
+    try {
+      await runSync(syncPush);
+      const r = await fetch("/api/sync/backups", { method: "POST", headers: { "content-type": "application/json", "x-sync-key": sync.key }, body: JSON.stringify({ acao: "criar" }) });
+      const d = await r.json(); if (!r.ok) throw new Error(d.error || d.motivo || "Falha");
+      marcarBackup(); toast("Backup salvo na nuvem."); listarBackupsNuvem();
+    } catch (e) { toast("Não deu: " + e.message); } finally { btn.disabled = false; }
+  });
+  document.querySelector('[data-tab="ajustes"]').addEventListener("click", listarBackupsNuvem);
   $("btnZerar").addEventListener("click", () => {
     if (!confirm("Apagar TODAS as compras, vendas e clientes deste navegador?")) return;
     if (!confirm("Tem certeza? Isso não pode ser desfeito sem um backup.")) return;
