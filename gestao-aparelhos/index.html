@@ -2623,28 +2623,61 @@
     });
     return best;
   }
-  function stockOptions(selectedKey) {
-    const stock = stockList();
-    const opts = stock.filter((s) => s.avail > 0 || s.key === selectedKey);
-    if (!opts.length) return `<option value="">— sem aparelhos em estoque —</option>`;
-    return `<option value="">— escolher —</option>` + opts.map((s) =>
-      `<option value="${s.key}" ${s.key === selectedKey ? "selected" : ""}>${esc(s.modelo)} · ${esc(s.compraNome)} · ${s.avail} disp. · custo ${fmtBRL(s.custoBRL)}</option>`).join("");
+  /* ---- escolha por modelo, baixa automática do lote mais antigo (FIFO) ---- */
+  const modeloKey = (m) => String(m || "").trim().toLowerCase().replace(/\s+/g, " ");
+  const ordemLote = (s) => { const c = state.compras.find((x) => x.id === s.compraId); return (s.compraData || "") + "|" + String((c && c.criadoEm) || 0).padStart(15, "0") + "|" + s.key; };
+  // Grupos de estoque por modelo (lotes em ordem de chegada). extraKey: lote a incluir mesmo zerado (venda em edição).
+  function stockGroups(extraKey) {
+    const groups = new Map();
+    stockList().forEach((st) => {
+      if (st.avail <= 0 && st.key !== extraKey) return;
+      const k = modeloKey(st.modelo);
+      if (!groups.has(k)) groups.set(k, { key: k, modelo: st.modelo.trim(), avail: 0, lotes: [] });
+      const g = groups.get(k); g.avail += Math.max(0, st.avail); g.lotes.push(st);
+    });
+    groups.forEach((g) => g.lotes.sort((a, b) => ordemLote(a).localeCompare(ordemLote(b))));
+    return [...groups.values()].sort((a, b) => chaveModelo(a.modelo).join("|").localeCompare(chaveModelo(b.modelo).join("|")) || a.modelo.localeCompare(b.modelo, "pt-BR"));
   }
+  function grupoOptions(selectedGroup) {
+    const gs = stockGroups();
+    if (!gs.length && !selectedGroup) return `<option value="">— sem aparelhos em estoque —</option>`;
+    return `<option value="">— escolher —</option>` + gs.map((g) => `<option value="${esc(g.key)}" ${g.key === selectedGroup ? "selected" : ""}>${esc(g.modelo)} · ${g.avail} disp.</option>`).join("");
+  }
+  // Distribui as unidades de cada item pelos lotes do modelo: começa no lote escolhido e segue pelos mais antigos.
+  // Lotes já usados por itens anteriores do rascunho contam como consumidos.
+  function alocarVenda(itens) {
+    const stock = stockList(); const resto = new Map(stock.map((st) => [st.key, Math.max(0, st.avail)]));
+    return itens.map((it) => {
+      const base = it.compraId && it.rowId ? stock.find((st) => st.key === it.compraId + "|" + it.rowId) : null;
+      if (!base) return { it, base: null, partes: [], falta: 0, custo: 0 };
+      const k = modeloKey(base.modelo);
+      const lotes = [base, ...stock.filter((st) => modeloKey(st.modelo) === k && st.key !== base.key).sort((a, b) => ordemLote(a).localeCompare(ordemLote(b)))];
+      let need = Math.max(1, Math.round(numOr(it.qty, 1))); const partes = []; let custoTot = 0;
+      for (const l of lotes) { if (need <= 0) break; const r = resto.get(l.key) || 0; if (r <= 0) continue; const q = Math.min(r, need); partes.push({ lote: l, qty: q }); resto.set(l.key, r - q); need -= q; custoTot += q * l.custoBRL; }
+      const alocado = partes.reduce((a, pt) => a + pt.qty, 0);
+      return { it, base, partes, falta: need, custo: alocado ? custoTot / alocado : base.custoBRL };
+    });
+  }
+  const descLotes = (a) => a.partes.map((pt) => esc(pt.lote.compraNome) + " (" + pt.qty + ")").join(" + ") + (a.falta > 0 ? ` <span class="neg">faltam ${a.falta}</span>` : "");
   function renderVendaRows() {
     const tbody = $("vendaRows");
     tbody.innerHTML = "";
     const stock = stockList();
+    const alocs = alocarVenda(state.vendaDraft.itens);
     state.vendaDraft.itens.forEach((it, idx) => {
-      const key = it.compraId ? it.compraId + "|" + it.rowId : "";
-      const s = stock.find((x) => x.key === key);
-      const custo = s ? s.custoBRL : 0;
+      const a = alocs[idx]; const s = a.base;
+      const grupo = s ? modeloKey(s.modelo) : "";
+      const g = s ? stockGroups(s.key).find((x) => x.key === grupo) : null;
+      const custo = s ? a.custo : 0;
       const q = numOr(it.qty, 1), p = numOr(it.preco, 0);
       const lucroUn = p - custo, lucro = lucroUn * q;
       const tr = document.createElement("tr");
       tr.innerHTML = `
-        <td><select data-idx="${idx}" data-field="key">${stockOptions(key)}</select></td>
-        <td><div class="cell-stack" style="min-width:200px">${s ? imeiInputs(it, idx, q) : ""}<input type="text" data-idx="${idx}" data-field="obs" value="${esc(it.obs)}" placeholder="observação (opcional)"></div></td>
-        <td class="num"><input type="number" step="1" min="1" ${s ? `max="${s.avail}"` : ""} data-idx="${idx}" data-field="qty" value="${it.qty ?? 1}"></td>
+        <td><div class="cell-stack" style="min-width:220px"><select data-idx="${idx}" data-field="grupo">${grupoOptions(grupo)}</select>
+          ${s ? `<div class="muted lote-info" style="font-size:0.78rem;white-space:normal">sai de: ${descLotes(a)} · <a href="#" data-trocarlote="${idx}">${it.escolherLote ? "ok" : "trocar lote"}</a></div>` : ""}
+          ${s && it.escolherLote && g ? `<select data-idx="${idx}" data-field="lote" title="Lote de onde sai o primeiro aparelho">${g.lotes.map((l) => `<option value="${l.key}" ${l.key === s.key ? "selected" : ""}>${esc(l.compraNome)} · ${fmtDate(l.compraData)} · ${l.avail} disp. · custo ${fmtBRL(l.custoBRL)}</option>`).join("")}</select>` : ""}</div></td>
+        <td><div class="cell-stack imei-stack" style="min-width:200px">${s ? imeiInputs(it, idx, q) : ""}<input type="text" data-idx="${idx}" data-field="obs" value="${esc(it.obs)}" placeholder="observação (opcional)"></div></td>
+        <td class="num"><input type="number" step="1" min="1" ${g ? `max="${g.avail}"` : ""} data-idx="${idx}" data-field="qty" value="${it.qty ?? 1}"></td>
         <td class="num"><input type="number" step="1" min="0" data-idx="${idx}" data-field="preco" value="${it.preco ?? ""}" placeholder="R$"></td>
         <td class="num computed">${s ? fmtBRL(custo) : "—"}</td>
         <td class="num computed ${p > 0 && s ? (lucroUn < 0 ? "neg" : "pos") : ""}">${p > 0 && s ? fmtBRL(lucroUn) : "—"}</td>
@@ -2657,14 +2690,22 @@
       tr.innerHTML = `<td colspan="8" class="muted" style="white-space:normal">Nenhum aparelho adicionado. ${stock.some((s) => s.avail > 0) ? "Clique em “adicionar aparelho” e escolha um item do estoque." : "Para ter aparelhos aqui, registre a compra do leilão em Nova compra ou use Entrada direta no estoque, na aba Estoque."}</td>`;
       tbody.appendChild(tr);
     }
-    tbody.querySelectorAll("select").forEach((sel) => sel.addEventListener("change", (e) => {
+    tbody.querySelectorAll('select[data-field="grupo"]').forEach((sel) => sel.addEventListener("change", (e) => {
       const it = state.vendaDraft.itens[Number(e.target.dataset.idx)];
-      const [compraId, rowId] = e.target.value.split("|");
-      it.compraId = compraId || null; it.rowId = rowId || null;
-      const st = stockList().find((x) => x.key === e.target.value);
-      const tab = st ? (st.venda !== null ? st.venda : precoTabela(st.modelo)) : null;
+      const g = stockGroups().find((x) => x.key === e.target.value);
+      const primeiro = g ? g.lotes.find((l) => l.avail > 0) : null; // lote mais antigo com unidade
+      it.compraId = primeiro ? primeiro.compraId : null; it.rowId = primeiro ? primeiro.rowId : null; it.escolherLote = false;
+      const tab = primeiro ? (primeiro.venda !== null ? primeiro.venda : precoTabela(primeiro.modelo)) : null;
       if (tab !== null) it.preco = tab;
       save(); renderVendaRows();
+    }));
+    tbody.querySelectorAll('select[data-field="lote"]').forEach((sel) => sel.addEventListener("change", (e) => {
+      const it = state.vendaDraft.itens[Number(e.target.dataset.idx)];
+      const [compraId, rowId] = e.target.value.split("|"); it.compraId = compraId; it.rowId = rowId;
+      save(); renderVendaRows();
+    }));
+    tbody.querySelectorAll("[data-trocarlote]").forEach((a) => a.addEventListener("click", (e) => {
+      e.preventDefault(); const it = state.vendaDraft.itens[Number(a.dataset.trocarlote)]; it.escolherLote = !it.escolherLote; save(); renderVendaRows();
     }));
     tbody.querySelectorAll("input").forEach((inp) => inp.addEventListener("input", onVendaInput));
     tbody.querySelectorAll("[data-remove]").forEach((b) => b.addEventListener("click", () => {
@@ -2675,7 +2716,7 @@
   }
   function atualizarImeis(idx, it) {
     const tr = $("vendaRows").children[idx]; if (!tr) return;
-    const stack = tr.querySelector(".cell-stack"); if (!stack) return;
+    const stack = tr.querySelector(".imei-stack"); if (!stack) return;
     stack.querySelectorAll('input[data-field="imei"]').forEach((i) => i.remove());
     const obs = stack.querySelector('input[data-field="obs"]');
     const tmp = document.createElement("div"); tmp.innerHTML = imeiInputs(it, idx, numOr(it.qty, 1));
@@ -2697,25 +2738,29 @@
     else if (f === "imei") { it.imeis = it.imeis || []; it.imeis[Number(e.target.dataset.k)] = v.trim(); save(); return; }
     else it.obs = v;
     save();
-    const s = stockList().find((x) => x.key === it.compraId + "|" + it.rowId);
-    const custo = s ? s.custoBRL : 0;
-    const q = numOr(it.qty, 1), p = numOr(it.preco, 0);
-    const lucroUn = p - custo, lucro = lucroUn * q;
-    const cells = $("vendaRows").children[idx].querySelectorAll("td.computed");
-    cells[1].textContent = p > 0 && s ? fmtBRL(lucroUn) : "—";
-    cells[1].className = "num computed " + (p > 0 && s ? (lucroUn < 0 ? "neg" : "pos") : "");
-    cells[2].textContent = p > 0 && s ? fmtBRL(lucro) : "—";
-    cells[2].className = "num computed " + (p > 0 && s ? (lucro < 0 ? "neg" : "pos") : "");
+    // a quantidade de uma linha pode mudar de qual lote as outras saem: recalcula todas
+    const alocs = alocarVenda(state.vendaDraft.itens);
+    state.vendaDraft.itens.forEach((item, i) => {
+      const a = alocs[i]; const s = a.base; const tr = $("vendaRows").children[i]; if (!tr) return;
+      const custo = s ? a.custo : 0; const q = numOr(item.qty, 1), p = numOr(item.preco, 0);
+      const lucroUn = p - custo, lucro = lucroUn * q;
+      const info = tr.querySelector(".lote-info"); if (info && s) info.innerHTML = "sai de: " + descLotes(a) + ` · <a href="#" data-trocarlote="${i}">${item.escolherLote ? "ok" : "trocar lote"}</a>`;
+      if (info) info.querySelectorAll("[data-trocarlote]").forEach((el) => el.addEventListener("click", (ev) => { ev.preventDefault(); item.escolherLote = !item.escolherLote; save(); renderVendaRows(); }));
+      const cells = tr.querySelectorAll("td.computed");
+      cells[0].textContent = s ? fmtBRL(custo) : "—";
+      cells[1].textContent = p > 0 && s ? fmtBRL(lucroUn) : "—";
+      cells[1].className = "num computed " + (p > 0 && s ? (lucroUn < 0 ? "neg" : "pos") : "");
+      cells[2].textContent = p > 0 && s ? fmtBRL(lucro) : "—";
+      cells[2].className = "num computed " + (p > 0 && s ? (lucro < 0 ? "neg" : "pos") : "");
+    });
     renderVendaDraftTotals();
   }
   function renderVendaDraftTotals() {
-    const stock = stockList();
     let qty = 0, venda = 0, custo = 0, any = false;
-    state.vendaDraft.itens.forEach((it) => {
-      const s = stock.find((x) => x.key === it.compraId + "|" + it.rowId);
-      if (!s) return;
-      const q = numOr(it.qty, 1), p = numOr(it.preco, 0);
-      qty += q; venda += p * q; custo += s.custoBRL * q; any = true;
+    alocarVenda(state.vendaDraft.itens).forEach((a) => {
+      if (!a.base) return;
+      const q = numOr(a.it.qty, 1), p = numOr(a.it.preco, 0);
+      qty += q; venda += p * q; custo += a.custo * q; any = true;
     });
     const lucro = venda - custo;
     $("vtQtd").textContent = any ? qty : "—";
@@ -2744,8 +2789,9 @@
   $("btnGerarOrcamento").addEventListener("click", () => {
     const d = state.vendaDraft; const nome = (d.cliente || "").trim();
     if (!nome) { toast("Informe o cliente."); $("vendaCliente").focus(); return; }
-    const stock = stockList();
-    const itens = d.itens.filter((i) => i.compraId && i.rowId).map((i) => { const s = stock.find((x) => x.key === i.compraId + "|" + i.rowId); return s ? { compraId: i.compraId, rowId: i.rowId, modelo: s.modelo, qty: Math.max(1, Math.round(numOr(i.qty, 1))), preco: numOr(i.preco, 0), obs: (i.obs || "").trim() } : null; }).filter(Boolean);
+    const alocs = alocarVenda(d.itens.filter((i) => i.compraId && i.rowId));
+    if (alocs.some((a) => a.base && a.falta > 0)) { const a = alocs.find((x) => x.falta > 0); toast(`Estoque insuficiente de “${a.base.modelo}”: faltam ${a.falta}.`); return; }
+    const itens = alocs.flatMap((a) => a.partes.map((pt) => ({ compraId: pt.lote.compraId, rowId: pt.lote.rowId, modelo: pt.lote.modelo, qty: pt.qty, preco: numOr(a.it.preco, 0), obs: (a.it.obs || "").trim() })));
     if (!itens.length) { toast("Adicione pelo menos um aparelho."); return; }
     if (itens.some((i) => !(i.preco > 0))) { toast("Informe o preço de venda de todos os aparelhos."); return; }
     state.orcamentos = state.orcamentos || [];
@@ -2827,27 +2873,16 @@
     if (!nome) { toast("Informe o cliente."); $("vendaCliente").focus(); return; }
     const itens = d.itens.filter((i) => i.compraId && i.rowId);
     if (!itens.length) { toast("Adicione pelo menos um aparelho do estoque."); return; }
-    const stock = stockList();
-    const need = {};
-    for (const i of itens) {
-      const q = Math.max(1, Math.round(numOr(i.qty, 1)));
-      if (!(numOr(i.preco, 0) > 0)) { toast("Informe o preço de venda de todos os aparelhos."); return; }
-      const k = i.compraId + "|" + i.rowId;
-      need[k] = (need[k] || 0) + q;
-    }
-    for (const k in need) {
-      const s = stock.find((x) => x.key === k);
-      if (!s) { toast("Um dos aparelhos não está mais no estoque."); return; }
-      if (need[k] > s.avail) { toast(`Estoque insuficiente de “${s.modelo}”: ${s.avail} disponível.`); return; }
-    }
+    if (itens.some((i) => !(numOr(i.preco, 0) > 0))) { toast("Informe o preço de venda de todos os aparelhos."); return; }
+    const alocs = alocarVenda(itens);
+    if (alocs.some((a) => !a.base)) { toast("Um dos aparelhos não está mais no estoque."); return; }
+    const semEstoque = alocs.find((a) => a.falta > 0);
+    if (semEstoque) { toast(`Estoque insuficiente de “${semEstoque.base.modelo}”: faltam ${semEstoque.falta}.`); return; }
     let cl = state.clientes.find((c) => c.nome.trim().toLowerCase() === nome.toLowerCase());
     if (!cl) { cl = { id: uid(), nome, telefone: "", obs: "", criadoEm: Date.now() }; state.clientes.push(cl); }
-    const novosItens = itens.map((i) => {
-      const s = stock.find((x) => x.key === i.compraId + "|" + i.rowId);
-      const q = Math.max(1, Math.round(numOr(i.qty, 1)));
-      return { compraId: i.compraId, rowId: i.rowId, modelo: s.modelo, custoUSD: s.custoUSD, custoBRL: s.custoBRL,
-        qty: q, preco: numOr(i.preco, 0), obs: (i.obs || "").trim(), imeis: Array.from({ length: q }, (_, k) => String((i.imeis || [])[k] || "").trim()) };
-    });
+    // um item por lote: os IMEI seguem a ordem em que foram digitados
+    const novosItens = alocs.flatMap((a) => { let k0 = 0; return a.partes.map((pt) => { const imeis = Array.from({ length: pt.qty }, (_, k) => String((a.it.imeis || [])[k0 + k] || "").trim()); k0 += pt.qty;
+      return { compraId: pt.lote.compraId, rowId: pt.lote.rowId, modelo: pt.lote.modelo, custoUSD: pt.lote.custoUSD, custoBRL: pt.lote.custoBRL, qty: pt.qty, preco: numOr(a.it.preco, 0), obs: (a.it.obs || "").trim(), imeis }; }); });
     if (d.editingId) {
       const v = state.vendas.find((x) => x.id === d.editingId);
       if (!v) { toast("Essa venda não existe mais."); state.vendaDraft = newVendaDraft(); save(); renderAll(); return; }
