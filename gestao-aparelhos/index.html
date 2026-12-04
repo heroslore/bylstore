@@ -2775,13 +2775,20 @@
     </div>`;
     printHTML(html, "Orcamento " + o.numero + " - " + o.clienteNome);
   }
+  let orcMostrarFechados = false;
+  function bindOrcToggle() { const a = $("orcToggleFechados"); if (a) a.addEventListener("click", (e) => { e.preventDefault(); orcMostrarFechados = !orcMostrarFechados; renderOrcamentos(); }); }
   function renderOrcamentos() {
     const lista = state.orcamentos || [];
     $("orcamentosCount").textContent = lista.length + " · " + lista.filter((o) => orcStatusLabel(o) === "aberto").length + " aberto(s)";
     const ativo = state.vendaDraft.orcamentoId ? lista.find((o) => o.id === state.vendaDraft.orcamentoId) : null;
     $("vendaDeOrcamento").hidden = !ativo; if (ativo) $("vendaDeOrcamento").textContent = "fechando orçamento nº " + ativo.numero;
     if (!lista.length) { $("orcamentosList").innerHTML = `<div class="muted" style="font-size:0.85rem">Nenhum orçamento. Monte os aparelhos acima e toque em Gerar orçamento.</div>`; return; }
-    $("orcamentosList").innerHTML = lista.map((o) => { const t = orcTotais(o); const st = orcStatusLabel(o); const cls = st === "aberto" ? "AGUARDANDO_APROVACAO" : st === "venda fechada" ? "CONCLUIDA" : "FALHOU";
+    // fechados e cancelados saem da lista; um link mostra todos quando precisar
+    const ocultos = lista.filter((o) => { const st = orcStatusLabel(o); return st === "venda fechada" || st === "cancelado"; });
+    const visiveis = orcMostrarFechados ? lista : lista.filter((o) => !ocultos.includes(o));
+    const rodape = ocultos.length ? `<div class="muted" style="font-size:0.85rem;margin-top:8px"><a href="#" id="orcToggleFechados">${orcMostrarFechados ? "Esconder" : "Mostrar"} ${ocultos.length} orçamento(s) fechado(s) ou cancelado(s)</a></div>` : "";
+    if (!visiveis.length) { $("orcamentosList").innerHTML = `<div class="muted" style="font-size:0.85rem">Nenhum orçamento em aberto.</div>` + rodape; bindOrcToggle(); return; }
+    $("orcamentosList").innerHTML = visiveis.map((o) => { const t = orcTotais(o); const st = orcStatusLabel(o); const cls = st === "aberto" ? "AGUARDANDO_APROVACAO" : st === "venda fechada" ? "CONCLUIDA" : "FALHOU";
       return `<div class="item ${openItems.has(o.id) ? "open" : ""}">
         <div class="item-head" data-toggle="${o.id}"><span class="chev">▶</span><div class="item-main"><div class="item-title">Nº ${o.numero} · ${esc(o.clienteNome)} <span class="st ${cls}">${st}</span></div><div class="item-sub">${fmtDate(o.data)} · válido até ${fmtDate(o.validade)} · ${t.qty} aparelho(s) · ${o.itens.map((i) => esc(i.modelo)).join(", ")}</div></div>
           <div class="item-figs"><div class="fig"><div class="l">Total</div><div class="v amber">${fmtBRL(t.venda)}</div></div></div></div>
@@ -2795,7 +2802,8 @@
             <span class="spacer"></span>
             ${st !== "venda fechada" ? `<button class="btn small ghost danger" type="button" data-orcdel="${o.id}">Excluir</button>` : ""}
           </div>
-        </div></div>`; }).join("");
+        </div></div>`; }).join("") + rodape;
+    bindOrcToggle();
     $("orcamentosList").querySelectorAll("[data-toggle]").forEach((h) => h.addEventListener("click", () => { const id = h.dataset.toggle; if (openItems.has(id)) openItems.delete(id); else openItems.add(id); h.parentElement.classList.toggle("open"); }));
     $("orcamentosList").querySelectorAll("[data-orcpdf]").forEach((b) => b.addEventListener("click", () => { const o = lista.find((x) => x.id === b.dataset.orcpdf); if (o) printOrcamento(o); }));
     $("orcamentosList").querySelectorAll("[data-orccopiar]").forEach((b) => b.addEventListener("click", async () => { const o = lista.find((x) => x.id === b.dataset.orccopiar); if (!o) return; try { await navigator.clipboard.writeText(orcTextoWhats(o)); toast("Texto copiado."); } catch (e) { prompt("Copie o texto:", orcTextoWhats(o)); } }));
